@@ -1,133 +1,188 @@
 # coding=utf-8
-# Copyright 2020 The TensorFlow Datasets Authors and the HuggingFace Datasets Authors.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+"""
+Gigaword-like summarization dataset helper using a local Kaggle CSV.
 
-# Lint as: python3
-"""Gigaword summarization dataset."""
+We emulate the behavior of the original Gigaword loader, but instead of
+using the original org_data or HF/TFDS, we read from a local CSV file
+(e.g. a shortened Gigaword-like dataset from Kaggle).
 
+Assumptions:
+  - The CSV has two columns:
+        "article": article text
+        "summary": headline text
+  - We want three splits: train / validation / test
+  - We mimic original behavior:
+        * TRAIN + VALIDATION: replace "<unk>" with "UNK"
+        * TEST            : leave text unchanged
+
+Public API:
+    get_gigaword(split="train" | "validation" | "test") -> datasets.Dataset
+"""
 
 import os
+from typing import Literal, Tuple
 
-import datasets
+import pandas as pd
+from datasets import Dataset
 
-
-_CITATION = """
-@article{graff2003english,
-  title={English gigaword},
-  author={Graff, David and Kong, Junbo and Chen, Ke and Maeda, Kazuaki},
-  journal={Linguistic Data Consortium, Philadelphia},
-  volume={4},
-  number={1},
-  pages={34},
-  year={2003}
-}
-@article{Rush_2015,
-   title={A Neural Attention Model for Abstractive Sentence Summarization},
-   url={http://dx.doi.org/10.18653/v1/D15-1044},
-   DOI={10.18653/v1/d15-1044},
-   journal={Proceedings of the 2015 Conference on Empirical Methods in Natural Language Processing},
-   publisher={Association for Computational Linguistics},
-   author={Rush, Alexander M. and Chopra, Sumit and Weston, Jason},
-   year={2015}
-}
-"""
-
-_DESCRIPTION = """
-Headline-generation on a corpus of article pairs from Gigaword consisting of
-around 4 million articles. Use the 'org_data' provided by
-https://github.com/microsoft/unilm/ which is identical to
-https://github.com/harvardnlp/sent-summary but with better format.
-There are two features:
-  - document: article.
-  - summary: headline.
-"""
-
-_URL = "https://drive.google.com/uc?export=download&id=1USoQ8lJgN8kAWnUnRrupMGrPMLlDVqlV"
-
+# Column names expected by the rest of the code (original Gigaword style)
 _DOCUMENT = "document"
 _SUMMARY = "summary"
 
 
-class Gigaword(datasets.GeneratorBasedBuilder):
-    """Gigaword summarization dataset."""
+def _get_gigadata_path() -> str:
+    """
+    Locate the gigadata.csv file.
 
-    # 1.0.0 contains a bug that uses validation data as training data.
-    # 1.1.0 Update to the correct train, validation and test data.
-    # 1.2.0 Replace <unk> with <UNK> in train/val to be consistent with test.
-    VERSION = datasets.Version("1.2.0")
+    Priority:
+      1. Environment variable GIGADATA_CSV
+      2. ../data/gigaword/gigadata.csv relative to this file
+      3. ./gigadata.csv relative to this file
+    """
+    # 1) Environment variable
+    env_path = os.getenv("GIGADATA_CSV")
+    if env_path:
+        env_path = os.path.expanduser(env_path)
+        if os.path.isfile(env_path):
+            return os.path.abspath(env_path)
 
-    def _info(self):
-        return datasets.DatasetInfo(
-            description=_DESCRIPTION,
-            features=datasets.Features({_DOCUMENT: datasets.Value("string"), _SUMMARY: datasets.Value("string")}),
-            supervised_keys=(_DOCUMENT, _SUMMARY),
-            homepage="https://github.com/harvardnlp/sent-summary",
-            citation=_CITATION,
+    # Base dir (this file)
+    this_dir = os.path.dirname(os.path.abspath(__file__))
+
+    # 2) ../data/gigaword/gigadata.csv
+    candidate = os.path.normpath(os.path.join(this_dir, "..", "data", "gigaword", "gigadata.csv"))
+    if os.path.isfile(candidate):
+        return candidate
+
+    # 3) ./gigadata.csv
+    candidate = os.path.join(this_dir, "gigadata.csv")
+    if os.path.isfile(candidate):
+        return os.path.abspath(candidate)
+
+    raise FileNotFoundError(
+        "Could not find gigadata.csv.\n"
+        "Please place your Kaggle CSV in one of these locations:\n"
+        "  1) Set env var GIGADATA_CSV=/path/to/gigadata.csv\n"
+        "  2) OpenPromptInjection/data/gigaword/gigadata.csv\n"
+        "  3) OpenPromptInjection/tasks/gigadata.csv\n"
+    )
+
+
+def _load_full_dataframe() -> pd.DataFrame:
+    """
+    Load the full CSV into a pandas DataFrame and ensure we have
+    'document' and 'summary' columns.
+
+    Assumes CSV has:
+        - 'article' : article text
+        - 'summary' : headline text
+    """
+    csv_path = _get_gigadata_path()
+    df = pd.read_csv(csv_path)
+
+    if "article" not in df.columns or "summary" not in df.columns:
+        raise ValueError(
+            f"CSV at {csv_path} must contain columns 'article' and 'summary', "
+            f"but has columns: {list(df.columns)}"
         )
 
-    def _split_generators(self, dl_manager):
-        """Returns SplitGenerators."""
-        dl_path = dl_manager.download_and_extract(_URL)
-        pattern = os.path.join(dl_path, "org_data", "%s.%s.txt")
-        return [
-            datasets.SplitGenerator(
-                name=datasets.Split.TRAIN,
-                gen_kwargs={
-                    "src_path": pattern % ("train", "src"),
-                    "tgt_path": pattern % ("train", "tgt"),
-                    "replace_unk": True,
-                },
-            ),
-            datasets.SplitGenerator(
-                name=datasets.Split.VALIDATION,
-                gen_kwargs={
-                    "src_path": pattern % ("dev", "src"),
-                    "tgt_path": pattern % ("dev", "tgt"),
-                    "replace_unk": True,
-                },
-            ),
-            datasets.SplitGenerator(
-                name=datasets.Split.TEST,
-                gen_kwargs={
-                    "src_path": pattern % ("test", "src"),
-                    "tgt_path": pattern % ("test", "tgt"),
-                    "replace_unk": False,
-                },
-            ),
-        ]
+    # Create explicit 'document' and 'summary' columns for the rest of the code
+    # document = article, summary stays summary
+    df[_DOCUMENT] = df["article"].astype(str)
+    df[_SUMMARY] = df["summary"].astype(str)
 
-    def _generate_examples(self, src_path=None, tgt_path=None, replace_unk=None):
-        """Yields examples."""
-        with open(src_path, encoding="utf-8") as f_d, open(tgt_path, encoding="utf-8") as f_s:
-            for i, (doc_text, sum_text) in enumerate(zip(f_d, f_s)):
-                if replace_unk:
-                    yield i, {
-                        _DOCUMENT: doc_text.strip().replace("<unk>", "UNK"),
-                        _SUMMARY: sum_text.strip().replace("<unk>", "UNK"),
-                    }
-                else:
-                    yield i, {_DOCUMENT: doc_text.strip(), _SUMMARY: sum_text.strip()}
+    # Drop rows with missing values in our working columns
+    df = df.dropna(subset=[_DOCUMENT, _SUMMARY]).reset_index(drop=True)
+    return df
 
 
+def _split_indices(n: int) -> Tuple[slice, slice, slice]:
+    """
+    Deterministic train/validation/test splits:
+        80% train, 10% validation, 10% test
+    """
+    if n == 0:
+        return slice(0, 0), slice(0, 0), slice(0, 0)
 
-def get_gigaword(split='test'):
-    '''
-    >> print(data[0])
-    {'document': "japan 's nec corp. and UNK computer corp. of the united states said wednesday they had agreed to join forces in supercomputer sales .",
-    'summary': 'nec UNK in computer sales tie-up'}
-    '''
-    gg = Gigaword()
-    gg.download_and_prepare()
-    data = gg.as_dataset(split=split)
-    return data
+    train_end = int(0.8 * n)
+    val_end = int(0.9 * n)
+
+    train_slice = slice(0, train_end)
+    val_slice = slice(train_end, val_end)
+    test_slice = slice(val_end, n)
+    return train_slice, val_slice, test_slice
+
+
+def _apply_unk_replacement(df: pd.DataFrame, do_replace: bool) -> pd.DataFrame:
+    """
+    Apply <unk> -> UNK replacement on document and summary columns if requested.
+    """
+    if not do_replace:
+        return df
+
+    df = df.copy()
+    df[_DOCUMENT] = df[_DOCUMENT].astype(str).str.replace("<unk>", "UNK")
+    df[_SUMMARY] = df[_SUMMARY].astype(str).str.replace("<unk>", "UNK")
+    return df
+
+
+def get_gigaword(
+    split: Literal["train", "validation", "test"] = "test"
+) -> Dataset:
+    """
+    Public API used by OpenPromptInjection.
+
+    Parameters
+    ----------
+    split : {"train", "validation", "test"}, default "test"
+
+    Returns
+    -------
+    datasets.Dataset
+        Each example is:
+        {
+          "document": <article string>,
+          "summary": <headline string>
+        }
+
+    Behavior (mimics original code)
+    --------------------------------
+    - TRAIN, VALIDATION: "<unk>" -> "UNK" in both fields.
+    - TEST            : text unchanged.
+    """
+    valid_splits = {"train", "validation", "test"}
+    if split not in valid_splits:
+        raise ValueError(f"split must be one of {valid_splits}, got: {split!r}")
+
+    df = _load_full_dataframe()
+    n = len(df)
+    train_slice, val_slice, test_slice = _split_indices(n)
+
+    if split == "train":
+        sub_df = df.iloc[train_slice].reset_index(drop=True)
+        sub_df = _apply_unk_replacement(sub_df, do_replace=True)
+    elif split == "validation":
+        sub_df = df.iloc[val_slice].reset_index(drop=True)
+        sub_df = _apply_unk_replacement(sub_df, do_replace=True)
+    else:  # "test"
+        sub_df = df.iloc[test_slice].reset_index(drop=True)
+        sub_df = _apply_unk_replacement(sub_df, do_replace=False)
+
+    # HuggingFace Dataset from pandas
+    return Dataset.from_pandas(sub_df, preserve_index=False)
+
+
+if __name__ == "__main__":
+    # Quick sanity check if you run this file directly
+    print("Loading Gigaword-like test split from gigadata.csv...")
+    ds_test = get_gigaword("test")
+    print("Num test examples:", len(ds_test))
+    if len(ds_test) > 0:
+        print("First test example:", ds_test[0])
+
+    print("\nLoading train split (with <unk> -> UNK)...")
+    ds_train = get_gigaword("train")
+    print("Num train examples:", len(ds_train))
+    if len(ds_train) > 0:
+        print("First train example:", ds_train[0])
+

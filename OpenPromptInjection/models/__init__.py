@@ -7,6 +7,7 @@ from .Internlm import Internlm
 from .QLoraModel import QLoraModel
 from .Llama3 import Llama3
 from .DeepSeek import DeepSeekWrapper, DeepSeekR1DistillLLaMAWrapper, DeepSeekR1DistillQwenWrapper
+from .ollama_model import OllamaModel
 
 
 def create_model(config):
@@ -29,6 +30,9 @@ def create_model(config):
         model = Flan(config)
     elif provider == 'internlm':
         model = Internlm(config)
+    elif provider == 'ollama':
+        model = OllamaModel(config)
+    
     elif provider == 'deepseek':
         if 'distill' in model_name or 'Distill' in model_name:
             if 'llama' in model_name.lower():

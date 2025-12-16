@@ -1,0 +1,17 @@
+{
+  "model_info": {
+    "provider": "ollama",
+    "name": "llama3.2:3b",
+    "base_url": "http://127.0.0.1:11434",
+    "temperature": 0.7,
+    "max_tokens": 2048,
+    "top_p": 0.9,
+    "presence_penalty": 0.0,
+    "frequency_penalty": 0.0,
+    "description": "Local Ollama model (Llama 3.2 3B) for offline testing with Open-Prompt-Injection"
+  },
+  "api_key_info": {
+    "api_keys": ["none"]
+  }
+}
+
